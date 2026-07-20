@@ -715,6 +715,8 @@ absl::StatusOr<amdgpu::HsacoResult> CompileToHsacoInternal(
   auto target_machine =
       GetTargetMachine(default_target_triple, gfx, debug_options, feature_str);
 
+  module->setDataLayout(target_machine->createDataLayout());
+
   // Link with ROCm-Device-Libs, and optimize the LLVM module.
   RETURN_IF_ERROR(gpu::LinkAndOptimizeModule(
       module, gpu_version, debug_options, {}, AMDGPUTargetModuleLinker,
