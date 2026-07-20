@@ -15,6 +15,8 @@ limitations under the License.
 
 #include "tensorflow/core/kernels/range_sampler.h"
 
+#include <cstdint>
+#include <limits>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -155,6 +157,18 @@ static const char kVocabContent[] =
     "w7,64\n"
     "w8,128\n"
     "w9,256";
+
+TEST_F(RangeSamplerTest, FixedUnigramDeathTest) {
+  EXPECT_DEATH(new FixedUnigramSampler(9, 0.8, 0, 0, 0), "");
+  EXPECT_DEATH(new FixedUnigramSampler(9, 0.8, 0, 1, -1), "");
+  EXPECT_DEATH(new FixedUnigramSampler(9, 0.8, 0, 1, 1), "");
+  EXPECT_DEATH(new FixedUnigramSampler(std::numeric_limits<int32_t>::max(), 0.8,
+                                       0, 1, 0),
+               "");
+  EXPECT_DEATH(new FixedUnigramSampler(9, 0.8, -1, 1, 0), "");
+  EXPECT_DEATH(new FixedUnigramSampler(9, 0.8, 10, 1, 0), "");
+}
+
 TEST_F(RangeSamplerTest, FixedUnigramProbabilities) {
   Env* env = Env::Default();
   std::string fname = io::JoinPath(testing::TmpDir(), "vocab_file");
