@@ -13,6 +13,7 @@
 # limitations under the License.
 # ==============================================================================
 
+load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@local_config_cuda//cuda:build_defs.bzl", "cuda_library")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
@@ -57,7 +58,7 @@ load(
     "//xla/tsl/platform/default:cuda_build_defs.bzl",
     "if_cuda_newer_than",
 )
-load(":build_defs.bzl", "stage_in_bin_subdirectory")
+load(":build_defs.bzl", "embeddable_cuda_library", "stage_in_bin_subdirectory")
 
 package(
     # copybara:uncomment default_applicable_licenses = ["//tensorflow:license"],
@@ -3261,5 +3262,93 @@ xla_cc_test(
         "@com_google_absl//absl/synchronization",
         "@com_google_absl//absl/time",
         "@com_google_googletest//:gtest",
+    ],
+)
+
+cc_library(
+    name = "cudart_kernel_registry",
+    srcs = ["cudart_kernel_registry.cc"],
+    hdrs = ["cudart_kernel_registry.h"],
+    linkopts = [
+        "-Wl,--wrap=__cudaRegisterFatBinary",
+        "-Wl,--wrap=__cudaRegisterFunction",
+    ],
+    tags = [
+        "cuda-only",
+        "gpu",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//xla/stream_executor:kernel_spec",
+        "//xla/tsl/platform:status_macros",
+        "@com_google_absl//absl/base",
+        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/base:no_destructor",
+        "@com_google_absl//absl/container:flat_hash_map",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:str_format",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_absl//absl/synchronization",
+        "@com_google_absl//absl/types:span",
+    ],
+)
+
+embeddable_cuda_library(
+    name = "simple_kernel_cuda",
+    testonly = 1,
+    srcs = ["simple_kernel_cuda.cu.cc"],
+    hdrs = ["simple_kernel_cuda.h"],
+    # copybara:uncomment compatible_with = ["//buildenv/target:non_prod"],
+    tags = [
+        "cuda-only",
+        "gpu",
+    ],
+    deps = [
+        ":cuda_status",
+        "//xla/stream_executor:device_address",
+        "//xla/stream_executor:stream",
+        "@com_google_absl//absl/status",
+        "@local_config_cuda//cuda:cuda_headers",
+    ],
+    alwayslink = 1,
+)
+
+xla_test(
+    name = "cudart_kernel_registry_test",
+    srcs = ["cudart_kernel_registry_test.cc"],
+    backends = ["nvgpu_any"],
+    tags = [
+        "cuda-only",
+    ],
+    deps = [
+        ":cuda_platform",
+        ":cudart_kernel_registry",
+        ":simple_kernel_cuda",
+        "//xla/stream_executor:device_address",
+        "//xla/stream_executor:kernel",
+        "//xla/stream_executor:kernel_spec",
+        "//xla/stream_executor:launch_dim",
+        "//xla/stream_executor:platform",
+        "//xla/stream_executor:platform_manager",
+        "//xla/stream_executor:stream",
+        "//xla/stream_executor:stream_executor_h",
+        "//xla/stream_executor:typed_kernel_factory",
+        "//xla/tsl/platform:test",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+bzl_library(
+    name = "build_defs_bzl",
+    srcs = ["build_defs.bzl"],
+    parse_tests = False,
+    visibility = ["//visibility:private"],
+    deps = [
+        "//devtools/build_cleaner/skylark:build_defs_lib",
+        "//xla/stream_executor:build_defs_bzl",
+        "//xla/tsl:package_groups_bzl",
+        "@local_config_cuda//cuda:build_defs_bzl",
     ],
 )
