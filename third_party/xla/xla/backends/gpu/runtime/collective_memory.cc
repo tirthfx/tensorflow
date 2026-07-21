@@ -36,10 +36,10 @@ limitations under the License.
 #include "absl/time/time.h"
 #include "absl/types/span.h"
 #include "xla/tsl/platform/status_macros.h"
+#include "xla/backends/gpu/collectives/collective_memory_cache.h"
 #include "xla/backends/gpu/collectives/gpu_clique_key.h"
 #include "xla/backends/gpu/collectives/gpu_communicator.h"
 #include "xla/backends/gpu/runtime/collective_cliques.h"
-#include "xla/backends/gpu/runtime/collective_memory_cache.h"
 #include "xla/backends/gpu/runtime/collective_memory_requests.h"
 #include "xla/backends/gpu/runtime/collective_params.h"
 #include "xla/core/collectives/rank_id.h"
@@ -75,12 +75,19 @@ std::pair<SymmetricMemory*, size_t> CollectiveMemory::FindSymmetricMemory(
   if (it == sym_memories_.end()) {
     return std::make_pair(nullptr, 0);
   }
-  return std::make_pair(it->second.get(), 0);
+  SymmetricMemory* sym = it->second.get();
+  se::DeviceAddressBase base = buffers_.GetDeviceAddress(allocation);
+  size_t offset = tsl::safe_reinterpret_cast<uintptr_t>(base.opaque()) -
+                  tsl::safe_reinterpret_cast<uintptr_t>(sym->addr().opaque());
+  return std::make_pair(sym, offset);
 }
 
 std::pair<SymmetricMemory*, size_t> CollectiveMemory::FindSymmetricMemory(
     const GpuCliqueKey& clique, BufferAllocation::Slice slice) const {
   auto [sym, sym_offset] = FindSymmetricMemory(clique, slice.index());
+  if (sym == nullptr) {
+    return std::make_pair(nullptr, 0);
+  }
   return std::make_pair(sym, sym_offset + slice.offset());
 }
 
@@ -91,12 +98,13 @@ std::pair<SymmetricMemory*, size_t> CollectiveMemory::FindSymmetricMemory(
     return std::make_pair(nullptr, 0);
   }
 
-  // Find offset from the base allocation.
+  auto [sym, sym_offset] = FindSymmetricMemory(clique, *allocation);
+  if (sym == nullptr) {
+    return std::make_pair(nullptr, 0);
+  }
   se::DeviceAddressBase base = buffers_.GetDeviceAddress(*allocation);
   size_t offset = tsl::safe_reinterpret_cast<uintptr_t>(addr.opaque()) -
                   tsl::safe_reinterpret_cast<uintptr_t>(base.opaque());
-
-  auto [sym, sym_offset] = FindSymmetricMemory(clique, *allocation);
   return std::make_pair(sym, sym_offset + offset);
 }
 
@@ -237,8 +245,7 @@ static absl::StatusOr<absl::flat_hash_map<CollectiveMemory::Key,
 AcquireSymmetricMemory(
     const CollectiveParams& params, CollectiveCliques& cliques,
     const BufferAllocations& buffers,
-    absl::Span<const CollectiveMemoryRequests::CollectiveAllocations> allocs,
-    CollectiveMemoryCache& memory_cache) {
+    absl::Span<const CollectiveMemoryRequests::CollectiveAllocations> allocs) {
   absl::flat_hash_map<CollectiveMemory::Key, std::shared_ptr<SymmetricMemory>>
       sym_memories;
 
@@ -263,11 +270,23 @@ AcquireSymmetricMemory(
     // Currently it's very simple proof of concept.
 
     ASSIGN_OR_RETURN(GpuCommunicator * comm, cliques.GetComm(r.clique, *rank));
+    ASSIGN_OR_RETURN(CollectiveMemoryCache * memory_cache,
+                     cliques.GetMemoryCache(r.clique));
     for (BufferAllocation::Index i : r.allocations) {
       se::DeviceAddressBase addr = buffers.GetDeviceAddress(i);
       CollectiveMemory::Key mem_key = std::make_pair(r.clique, i);
+      // Use the underlying physical memory range as the cache key if available.
+      // This avoids redundant registrations of the same physical allocation
+      // (e.g. JAX allocator pool) when different logical sub-slices are
+      // requested.
+      se::DeviceAddressBase cache_key = addr;
+      auto phys_range_or = params.executor->GetMemoryRange(addr);
+      if (phys_range_or.ok()) {
+        cache_key = *phys_range_or;
+      }
       // Check cache first to avoid redundant collective window registration.
-      if (auto cached = memory_cache.FindSymmetricMemory(r.clique, addr)) {
+      if (auto cached =
+              memory_cache->FindSymmetricMemory(r.clique, cache_key)) {
         sym_memories[mem_key] = std::move(cached);
         continue;
       }
@@ -275,8 +294,8 @@ AcquireSymmetricMemory(
                        comm->CreateSymmetricMemory(addr));
       ASSIGN_OR_RETURN(tsl::TiedRef<SymmetricMemory> tied_symm,
                        cliques.Tie(r.clique, std::move(symm)));
-      sym_memories[mem_key] =
-          memory_cache.AddSymmetricMemory(r.clique, addr, std::move(tied_symm));
+      sym_memories[mem_key] = memory_cache->AddSymmetricMemory(
+          r.clique, cache_key, std::move(tied_symm));
     }
   }
 
@@ -316,8 +335,7 @@ using MappedMulticastMemoryMap =
 absl::StatusOr<MulticastMemoryMap> AcquireMulticastMemory(
     const CollectiveParams& params, CollectiveCliques& cliques,
     const BufferAllocations& buffers,
-    absl::Span<const CollectiveMemoryRequests::CollectiveAllocations> allocs,
-    CollectiveMemoryCache& memory_cache) {
+    absl::Span<const CollectiveMemoryRequests::CollectiveAllocations> allocs) {
   int32_t device_ordinal = params.executor->device_ordinal();
 
   MulticastMemoryMap mcast_memories;
@@ -415,9 +433,11 @@ absl::StatusOr<MulticastMemoryMap> AcquireMulticastMemory(
         // where multiple ranks std::move from the same TiedRef.
         se::DeviceAddressBase mcast_addr =
             params[0]->buffers.GetDeviceAddress(i);
+        ASSIGN_OR_RETURN(CollectiveMemoryCache * memory_cache,
+                         cliques.GetMemoryCache(r.clique));
         std::shared_ptr<se::gpu::MulticastMemory> cached =
-            memory_cache.AddMulticastMemory(r.clique, mcast_addr,
-                                            std::move(tied_multicast_memory));
+            memory_cache->AddMulticastMemory(r.clique, mcast_addr,
+                                             std::move(tied_multicast_memory));
 
         clique_mcast_memories[std::make_pair(r.clique, i)] =
             MappedMulticastMemory{std::move(cached), std::move(mapped_ptrs)};
@@ -539,8 +559,7 @@ absl::StatusOr<PeerMemoryMap> AcquirePeerMemory(
 
 absl::StatusOr<CollectiveMemory> AcquireCollectiveMemory(
     const CollectiveParams& params, CollectiveCliques& cliques,
-    const CollectiveMemoryRequests& requests,
-    CollectiveMemoryCache& memory_cache) {
+    const CollectiveMemoryRequests& requests) {
   // We rely on deterministic order of memory requests, to guarantee that all
   // ranks create collective memory in identical order, otherwise we can get
   // a deadlock.
@@ -598,13 +617,13 @@ absl::StatusOr<CollectiveMemory> AcquireCollectiveMemory(
                                          {"peer_allocs", peer_allocs.size()}});
   });
 
-  ASSIGN_OR_RETURN(auto sym_memories,
-                   AcquireSymmetricMemory(params, cliques, requests.buffers(),
-                                          sym_allocs, memory_cache));
+  ASSIGN_OR_RETURN(
+      auto sym_memories,
+      AcquireSymmetricMemory(params, cliques, requests.buffers(), sym_allocs));
 
   ASSIGN_OR_RETURN(MulticastMemoryMap mcast_memories,
                    AcquireMulticastMemory(params, cliques, requests.buffers(),
-                                          mcast_allocs, memory_cache));
+                                          mcast_allocs));
 
   ASSIGN_OR_RETURN(
       auto peer_memories,

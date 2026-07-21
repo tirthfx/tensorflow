@@ -32,6 +32,8 @@ limitations under the License.
 
 namespace xla::gpu {
 
+class CollectiveMemoryCache;
+
 // A collection of collective cliques acquired based on GPU clique requests
 // collected from all thunks at prepare stage.
 class CollectiveCliques {
@@ -64,6 +66,12 @@ class CollectiveCliques {
   template <typename T>
   absl::StatusOr<tsl::TiedRef<T>> Tie(const GpuCliqueKey& clique_key,
                                       std::unique_ptr<T> object);
+
+  // Returns the CollectiveMemoryCache associated with the clique. The cache
+  // tracks symmetric and multicast memory mappings scoped to the lifetime of
+  // the clique.
+  absl::StatusOr<CollectiveMemoryCache*> GetMemoryCache(
+      const GpuCliqueKey& clique_key) const;
 
   bool empty() const { return cliques_map_.empty(); }
 

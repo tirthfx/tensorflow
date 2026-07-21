@@ -31,6 +31,7 @@ limitations under the License.
 #include "absl/strings/str_join.h"
 #include "absl/time/time.h"
 #include "xla/tsl/platform/status_macros.h"
+#include "xla/backends/gpu/collectives/collective_memory_cache.h"
 #include "xla/backends/gpu/collectives/gpu_clique.h"
 #include "xla/backends/gpu/collectives/gpu_clique_key.h"
 #include "xla/backends/gpu/collectives/gpu_cliques.h"
@@ -136,6 +137,15 @@ absl::StatusOr<bool> CollectiveCliques::peer_access_enabled(
   }
 
   return (*clique->second)->peer_access_enabled();
+}
+
+absl::StatusOr<CollectiveMemoryCache*> CollectiveCliques::GetMemoryCache(
+    const GpuCliqueKey& clique_key) const {
+  auto clique = cliques_map_.find(clique_key);
+  if (clique == cliques_map_.end()) {
+    return NotFound("No clique found for clique key: %v", clique_key);
+  }
+  return &(*clique->second)->collective_memory_cache();
 }
 
 absl::StatusOr<CollectiveCliques> AcquireCollectiveCliques(

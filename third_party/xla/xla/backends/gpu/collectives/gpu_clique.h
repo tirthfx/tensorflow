@@ -27,6 +27,7 @@ limitations under the License.
 #include "absl/status/statusor.h"
 #include "absl/synchronization/mutex.h"
 #include "xla/backends/gpu/collectives/cancellation_token.h"
+#include "xla/backends/gpu/collectives/collective_memory_cache.h"
 #include "xla/backends/gpu/collectives/gpu_clique_key.h"
 #include "xla/backends/gpu/collectives/gpu_communicator.h"
 #include "xla/core/collectives/clique.h"
@@ -90,6 +91,11 @@ class GpuClique : public Clique {
   // Returns a parent clique iff *this one was created by clique splitting.
   const GpuClique* parent() const { return parent_; }
 
+  // Returns the collective memory cache associated with this clique.
+  CollectiveMemoryCache& collective_memory_cache() {
+    return collective_memory_cache_;
+  }
+
  private:
   friend LockableGpuClique;
 
@@ -120,6 +126,10 @@ class GpuClique : public Clique {
 
   // Storage for tied objects.
   tsl::TiedAny tied_any_ ABSL_GUARDED_BY(mu_);
+
+  // Cache for deduplicating symmetric and multicast memory registrations across
+  // varying execution instances using this clique's communicator.
+  CollectiveMemoryCache collective_memory_cache_;
 };
 
 template <typename T>
