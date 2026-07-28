@@ -79,10 +79,37 @@ all_link_actions = [
     ACTION_NAMES.cpp_link_nodeps_dynamic_library,
 ]
 
+def _normalize_win_path(path, ctx):
+    if not path:
+        return path
+    if path.startswith("C:") or path.startswith("c:") or path.startswith("/"):
+        return path
+
+    parts = []
+    if ctx.label.workspace_name:
+        parts.append("external")
+        parts.append(ctx.label.workspace_name)
+    if ctx.label.package:
+        parts.append(ctx.label.package)
+    parts.append(path)
+
+    full_path = "/".join(parts)
+
+    # Use double backslashes to avoid TextProto parsing errors in CcModule
+    win_path = full_path.replace("/", "\\\\")
+    if win_path.startswith("external"):
+        win_path = ".\\\\" + win_path
+    return win_path
+
 def _use_msvc_toolchain(ctx):
     return ctx.attr.cpu in ["x64_windows", "arm64_windows"] and (ctx.attr.compiler == "msvc-cl" or ctx.attr.compiler == "clang-cl")
 
 def _impl(ctx):
+    msvc_cl_path = _normalize_win_path(ctx.attr.msvc_cl_path, ctx)
+    msvc_ml_path = _normalize_win_path(ctx.attr.msvc_ml_path, ctx)
+    msvc_link_path = _normalize_win_path(ctx.attr.msvc_link_path, ctx)
+    msvc_lib_path = _normalize_win_path(ctx.attr.msvc_lib_path, ctx)
+
     if _use_msvc_toolchain(ctx):
         artifact_name_patterns = [
             artifact_name_pattern(
@@ -142,7 +169,7 @@ def _impl(ctx):
                 "has_configured_linker_path",
                 "def_file",
             ],
-            tools = [tool(path = ctx.attr.msvc_link_path)],
+            tools = [tool(path = msvc_link_path)],
         )
 
         cpp_link_static_library_action = action_config(
@@ -154,7 +181,7 @@ def _impl(ctx):
                 "linker_param_file",
                 "msvc_env",
             ],
-            tools = [tool(path = ctx.attr.msvc_lib_path)],
+            tools = [tool(path = msvc_lib_path)],
         )
 
         assemble_action = action_config(
@@ -166,7 +193,7 @@ def _impl(ctx):
                 "msvc_env",
                 "sysroot",
             ],
-            tools = [tool(path = ctx.attr.msvc_ml_path)],
+            tools = [tool(path = msvc_ml_path)],
         )
 
         preprocess_assemble_action = action_config(
@@ -178,7 +205,7 @@ def _impl(ctx):
                 "msvc_env",
                 "sysroot",
             ],
-            tools = [tool(path = ctx.attr.msvc_ml_path)],
+            tools = [tool(path = msvc_ml_path)],
         )
 
         c_compile_action = action_config(
@@ -191,7 +218,7 @@ def _impl(ctx):
                 "user_compile_flags",
                 "sysroot",
             ],
-            tools = [tool(path = ctx.attr.msvc_cl_path)],
+            tools = [tool(path = msvc_cl_path)],
         )
 
         linkstamp_compile_action = action_config(
@@ -206,7 +233,7 @@ def _impl(ctx):
                 "sysroot",
                 "unfiltered_compile_flags",
             ],
-            tools = [tool(path = ctx.attr.msvc_cl_path)],
+            tools = [tool(path = msvc_cl_path)],
         )
 
         cpp_compile_action = action_config(
@@ -219,7 +246,7 @@ def _impl(ctx):
                 "user_compile_flags",
                 "sysroot",
             ],
-            tools = [tool(path = ctx.attr.msvc_cl_path)],
+            tools = [tool(path = msvc_cl_path)],
         )
 
         cpp_link_executable_action = action_config(
@@ -235,7 +262,7 @@ def _impl(ctx):
                 "msvc_env",
                 "no_stripping",
             ],
-            tools = [tool(path = ctx.attr.msvc_link_path)],
+            tools = [tool(path = msvc_link_path)],
         )
 
         cpp_link_dynamic_library_action = action_config(
@@ -254,7 +281,7 @@ def _impl(ctx):
                 "has_configured_linker_path",
                 "def_file",
             ],
-            tools = [tool(path = ctx.attr.msvc_link_path)],
+            tools = [tool(path = msvc_link_path)],
         )
 
         action_configs = [
@@ -376,6 +403,7 @@ def _impl(ctx):
 
         compiler_param_file_feature = feature(
             name = "compiler_param_file",
+            enabled = True,
         )
 
         copy_dynamic_libraries_to_binary_feature = feature(
@@ -1129,6 +1157,7 @@ def _impl(ctx):
             ],
             implies = ["msvc_compile_env", "msvc_link_env"],
         )
+
         features = [
             no_legacy_features_feature,
             nologo_feature,
@@ -1414,8 +1443,8 @@ def _impl(ctx):
                 sysroot_feature,
             ]
 
-    tool_paths = [
-        tool_path(name = name, path = path)
+    tool_paths_attr = [
+        tool_path(name = name, path = _normalize_win_path(path, ctx))
         for name, path in ctx.attr.tool_paths.items()
     ]
 
@@ -1433,7 +1462,7 @@ def _impl(ctx):
         compiler = ctx.attr.compiler,
         abi_version = ctx.attr.abi_version,
         abi_libc_version = ctx.attr.abi_libc_version,
-        tool_paths = tool_paths,
+        tool_paths = tool_paths_attr,
     )
 
 cc_toolchain_config = rule(
