@@ -20,12 +20,14 @@ from tensorflow.python.framework import dtypes
 from tensorflow.python.framework import ops
 from tensorflow.python.ops import array_ops
 from tensorflow.python.ops import math_ops
+from tensorflow.python.ops import sparse_ops
 from tensorflow.python.util import nest
 
 
 def sequence_length_from_sparse_tensor(sp_tensor, num_elements=1):
   """Returns a [batch_size] Tensor with per-example sequence length."""
   with ops.name_scope(None, 'sequence_length') as name_scope:
+    sp_tensor = sparse_ops.sparse_reorder(sp_tensor)
     row_ids = sp_tensor.indices[:, 0]
     column_ids = sp_tensor.indices[:, 1]
     # Add one to convert column indices to element length
